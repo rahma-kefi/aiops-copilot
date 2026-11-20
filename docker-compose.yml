@@ -1,0 +1,46 @@
+services:
+  postgres:
+    image: postgres:16
+    environment: {POSTGRES_USER: app, POSTGRES_PASSWORD: app, POSTGRES_DB: app}
+    volumes: ['./demo-api/init.sql:/docker-entrypoint-initdb.d/init.sql:ro']
+    healthcheck: {test: ['CMD-SHELL', 'pg_isready -U app'], interval: 5s, retries: 10}
+  demo-api:
+    build: ./demo-api
+    environment: {DATABASE_URL: 'postgresql://app:app@postgres:5432/app'}
+    ports: ['8000:8000']
+    depends_on: {postgres: {condition: service_healthy}}
+    restart: unless-stopped
+  loadgen:
+    image: python:3.12-slim
+    volumes: ['./faults/load.py:/load.py:ro']
+    command: ['python', '-u', '/load.py']
+    profiles: ['load']
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/alert.rules.yml:/etc/prometheus/alert.rules.yml:ro
+    ports: ['9090:9090']
+  alertmanager:
+    image: prom/alertmanager:latest
+    volumes: ['./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro']
+    ports: ['9093:9093']
+  loki:
+    image: grafana/loki:latest
+    command: ['-config.file=/etc/loki/local-config.yaml']
+    ports: ['3100:3100']
+  alloy:
+    image: grafana/alloy:latest
+    command: ['run', '--server.http.listen-addr=0.0.0.0:12345', '--storage.path=/var/lib/alloy/data', '/etc/alloy/config.alloy']
+    volumes:- ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro- /var/run/docker.sock:/var/run/docker.sock:ro
+    ports: ['12345:12345']
+  grafana:
+    image: grafana/grafana:latest
+    environment: {GF_AUTH_ANONYMOUS_ENABLED: 'true', GF_AUTH_ANONYMOUS_ORG_ROLE: Admin}
+    volumes: ['./observability/grafana/provisioning:/etc/grafana/provisioning:ro']
+    ports: ['3000:3000']
+  agent:
+    build: {context: ., dockerfile: agent/Dockerfile}
+    env_file: .env
+    environment: {PROM_URL: 'http://prometheus:9090', LOKI_URL: 'http://loki:3100'}
+    ports: ['8001:8001']
